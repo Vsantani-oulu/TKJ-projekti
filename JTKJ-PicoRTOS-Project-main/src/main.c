@@ -363,14 +363,14 @@ void sensor_task(void *arg){
     ICM42670_start_with_default_values();
     //task
     while(1){
+            
+            if (MAINcurrentState == CURRENT_TX){
+                // check if ax remains unchanged (doesnt vibrate between two values for example) for 20 times and only after use symbol
                 ICM42670_read_sensor_data(
                     &ax, &ay, &az,
                     &gx, &gy, &gz,
                     &temp
                 );
-            
-            if (MAINcurrentState == CURRENT_TX){
-                // check if ax remains unchanged (doesnt vibrate between two values for example) for 20 times and only after use symbol
                 symbol = asento_morseksi(ax);
                 symbol2 = asento_morseksi(ax);
                 if (symbol == symbol2){
@@ -413,6 +413,11 @@ void sensor_task(void *arg){
                     //muuten symbol == '\0' ei aiheuta toimenpiteitä
                     cooldown = 0;
                 }
+            } else {
+                    asentoReset = 1; //onko laite käynyt yläasennossa viime merkin jälkeen
+                    spaceReady = 0; //onko yläasennossa oleva laite printannut välilyöntiä (1 -> voi printata spacen, 0 -> ei)
+                    resetKesto = 0; //kauanko ollut yläasennossa, jotta tietää milloin pitää sprintf " "
+                    cooldown = 0;
             }
         vTaskDelay(pdMS_TO_TICKS(10));
         }
