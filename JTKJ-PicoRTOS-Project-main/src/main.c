@@ -23,16 +23,11 @@ enum RXmsg {RX_NOT_READY=1, RX_READY};
 enum RXmsg RXmessage = RX_NOT_READY;
 enum updated {NOT_UPDATED=1, UPDATED};
 enum updated RXserialUpdated = NOT_UPDATED;
-int initialized = 0;
 // message variables
 char pending_msg[100] = ""; //sens taskin koostama viesti
 static char empty_msg[100] = ""; 
-int updated = 0;
-char tx_msg[100] = ""; //napin painalluksella sens taski siirtää viestin tähän
 char RX_msg[100] = "";
 static char RX_empty_msg[100] = "";
-int SENSOR_STATUS = 0;
-int SENS_STAT = 0;
 void MAINstateChanger(void * pvParameters);
 // RX Prototypes
 void startRX();
@@ -60,14 +55,16 @@ void MAINstateChanger(void * pvParameters){
     while(1){
         if (MAINcurrentState == TX){
             stopRX();
-            printf("swapping to TX");
             startTX();
             MAINcurrentState = CURRENT_TX;
+            //short sleep so that button cant re-change the state instantly if it wasnt pressed firmly enough
+            sleep_ms(250);
         } else if (MAINcurrentState == RX){
             stopTX();
-            printf("swapping to RX");
             startRX();
             MAINcurrentState = CURRENT_RX;
+            //short sleep so that button cant re-change the state instantly if it wasnt pressed firmly enough
+            sleep_ms(250);
         }
         //printf("%d",MAINcurrentState);
         vTaskDelay(pdMS_TO_TICKS(100));
@@ -76,8 +73,9 @@ void MAINstateChanger(void * pvParameters){
 //RX start
 void startRX(){
     // Enable reciving messages by starting the RX state machine
+    init_display();
+    write_text("waiting");
     RXcurrentState = RX_IDLE;
-    printf("Started rx");
     //By Veeti
 }
 
@@ -97,15 +95,12 @@ void RX_stateChanger(void * pvParameters) {
     // Handles changing states
     while(1){
         if (RXcurrentState == RX_IDLE){
-            init_display();
             RXserialUpdated = NOT_UPDATED;
             RXcurrentState = RX_READ_USB;
-            printf("reading");
         } else if (RXcurrentState == RX_READ_USB && RXmessage == RX_READY){
             // Only change into display state if message is ready and currently reading usb
             RXmessage = RX_NOT_READY;
             RXcurrentState = RX_DISPLAY;
-            printf("displaying");
         }
         vTaskDelay(pdMS_TO_TICKS(100));
     }
@@ -113,16 +108,16 @@ void RX_stateChanger(void * pvParameters) {
 }
 
 static void btn_fxn(uint gpio, uint32_t eventMask) {
-    // Finishes message during TX
+    // Finishes messages during TX with button 1
+    // Changes states with button 2
     if (gpio == BUTTON1){
         if (MAINcurrentState == CURRENT_TX) {
             TXcurrentState = TX_PRINT;
-            printf("init:%d, start:%d\n",SENSOR_STATUS, SENS_STAT);
         }
     } else if (gpio == BUTTON2){
-        if (MAINcurrentState == CURRENT_TX){
+        if (MAINcurrentState == CURRENT_TX && TXcurrentState == TX_LISTEN){
             MAINcurrentState = RX;
-        } else if (MAINcurrentState == CURRENT_RX){
+        } else if (MAINcurrentState == CURRENT_RX && RXcurrentState == RX_READ_USB){
             MAINcurrentState = TX;
         }
      }
@@ -131,7 +126,8 @@ static void btn_fxn(uint gpio, uint32_t eventMask) {
 
 void RX_serial_task(void * pvParameters) {
     while(1){
-        if (RXcurrentState == RX_READ_USB){
+        // MAINcurrentState has to be in CURRENT_RX so that if main state is change during transmission the serial task ends aswell 
+        if (RXcurrentState == RX_READ_USB && MAINcurrentState == CURRENT_RX ){
             int ch = getchar_timeout_us(0);      
             if (ch >= 0) {
                 RX_recive_message((char)ch);          
@@ -302,8 +298,8 @@ void startTX(){
 void stopTX(){
     // Disable making and sending messages by stopping the TX state machine
     // Also clear all TX related variables
-        memcpy(pending_msg, empty_msg, strlen(pending_msg));
-        TXcurrentState = TX_SUSPENDED;
+    memcpy(pending_msg, empty_msg, strlen(pending_msg));
+    TXcurrentState = TX_SUSPENDED;
     //by veeti
 }
 void valomerkki(int lenght) {
@@ -361,7 +357,7 @@ void sensor_task(void *arg){
     int cooldown = 0;
     //alustetaan sensorit
     sleep_ms(100);
-    SENS_STAT = ICM42670_start_with_default_values();
+    ICM42670_start_with_default_values();
     //task
     while(1){
             if (MAINcurrentState == CURRENT_TX){
@@ -380,7 +376,7 @@ void sensor_task(void *arg){
                     cooldown = 0;
                 }
                 //printf("symbol: %c, resetKesto: %d, spaceReady: %d",symbol,resetKesto,spaceReady);
-                if (cooldown >= 20){
+                if (cooldown >= 15){
                     if(symbol == 'r'){ //laite on yläasennossa
                         asentoReset = 1;
                         resetKesto++;
@@ -429,9 +425,7 @@ int main() {
 
     stdio_init_all();
     init_hat_sdk();
-    while (!stdio_usb_connected()){
-        sleep_ms(10);
-    }
+
     // the imu is innited early so that it has time to start
     init_ICM42670();
     sleep_ms(300); //Wait some time so initialization of USB and hat is done.
