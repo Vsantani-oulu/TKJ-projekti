@@ -1,4 +1,4 @@
-
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -9,22 +9,34 @@
 
 #include "tkjhat/sdk.h"
 
-// RX  start
+#define LED_SEND_DELAY_MS 500 //led on päällä 0,5s kun viesti lähetetään
 // states
-enum state {IDLE=1, READ_USB, DISPLAY, SUSPENDED};
-enum state RXcurrentState = SUSPENDED;
-enum msg {NOT_READY=1, READY};
-enum msg RXmessage = NOT_READY;
+enum MAINstate {TX=1, RX, CURRENT_TX, CURRENT_RX};
+enum MAINstate MAINcurrentState = TX;
+enum TXstate {TX_LISTEN=1, TX_PRINT, TX_SUSPENDED};
+enum TXstate TXcurrentState = TX_SUSPENDED;
+enum TXmsg {TX_NOT_READY=1, TX_READY};
+enum TXmsg message = TX_NOT_READY;
+enum RXstate {RX_IDLE=1, RX_READ_USB, RX_DISPLAY, RX_SUSPENDED};
+enum RXstate RXcurrentState = RX_SUSPENDED;
+enum RXmsg {RX_NOT_READY=1, RX_READY};
+enum RXmsg RXmessage = RX_NOT_READY;
 enum updated {NOT_UPDATED=1, UPDATED};
 enum updated RXserialUpdated = NOT_UPDATED;
+int initialized = 0;
 // message variables
+char pending_msg[100] = ""; //sens taskin koostama viesti
+static char empty_msg[100] = ""; 
+int updated = 0;
+char tx_msg[100] = ""; //napin painalluksella sens taski siirtää viestin tähän
 char RX_msg[100] = "";
 static char RX_empty_msg[100] = "";
-// Prototypes
+
+void MAINstateChanger(void * pvParameters);
+// RX Prototypes
 void startRX();
 void stopRX();
 void RX_stateChanger(void * pvParameters);
-static void btn_fxn(uint gpio, uint32_t eventMask);
 void RX_serial_task(void * pvParameters); 
 void RX_outputTask(void * pvParameters);
 void RX_recive_message(char msg);
@@ -34,9 +46,37 @@ void translate_msg();
 char translate_char(char word[]);
 // RX end
 
+// TX Prototypes
+void startTX();
+void stopTX();
+static void valomerkki(int lenght); // valomerkki(merkin pituus)
+static void btn_fxn(uint gpio, uint32_t eventMask); // tulee valomerkki ja viesti siirtyy lähetettäväksi
+char asento_morseksi(float ax);
+void sensor_task(void *arg);
+// TX end
+
+void MAINstateChanger(void * pvParameters){
+    while(1){
+        if (MAINcurrentState == TX){
+            stopRX();
+            printf("swapping to TX");
+            startTX();
+            MAINcurrentState = CURRENT_TX;
+        } else if (MAINcurrentState == RX){
+            stopTX();
+            printf("swapping to RX");
+            startRX();
+            MAINcurrentState = CURRENT_RX;
+        }
+        //printf("%d",MAINcurrentState);
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+}
+//RX start
 void startRX(){
-    // Enable reciving messages by starting the RXs state machine
-    RXcurrentState = IDLE;
+    // Enable reciving messages by starting the RX state machine
+    RXcurrentState = RX_IDLE;
+    printf("Started rx");
     //By Veeti
 }
 
@@ -45,9 +85,9 @@ void stopRX(){
     // also clear value of all global variables used in RX (RX_msg, message, serialUpdated)
     clear_display();
     stop_display();
-    RXcurrentState = SUSPENDED;
+    RXcurrentState = RX_SUSPENDED;
     memcpy(RX_msg, RX_empty_msg, strlen(RX_msg));
-    RXmessage = NOT_READY;
+    RXmessage = RX_NOT_READY;
     RXserialUpdated = NOT_UPDATED;
     //By Veeti
 }
@@ -55,15 +95,15 @@ void stopRX(){
 void RX_stateChanger(void * pvParameters) {
     // Handles changing states
     while(1){
-        if (RXcurrentState == IDLE){
+        if (RXcurrentState == RX_IDLE){
             init_display();
             RXserialUpdated = NOT_UPDATED;
-            RXcurrentState = READ_USB;
-            printf("reading USB");
-        } else if (RXcurrentState == READ_USB && RXmessage == READY){
+            RXcurrentState = RX_READ_USB;
+            printf("reading");
+        } else if (RXcurrentState == RX_READ_USB && RXmessage == RX_READY){
             // Only change into display state if message is ready and currently reading usb
-            RXmessage = NOT_READY;
-            RXcurrentState = DISPLAY;
+            RXmessage = RX_NOT_READY;
+            RXcurrentState = RX_DISPLAY;
             printf("displaying");
         }
         vTaskDelay(pdMS_TO_TICKS(100));
@@ -72,20 +112,24 @@ void RX_stateChanger(void * pvParameters) {
 }
 
 static void btn_fxn(uint gpio, uint32_t eventMask) {
-    // Enables and disables rx
-    if (RXcurrentState == SUSPENDED){
-        printf("Starting");
-        startRX();
-    } else if (RXcurrentState == READ_USB){
-        //only allow stopping the rx if state is READ_USB so that it cannot be stopped during any output task
-        printf("Ending");
-        stopRX();
-    }
+    // Finishes message during TX
+    if (gpio == BUTTON1){
+        if (MAINcurrentState == CURRENT_TX) {
+            TXcurrentState = TX_PRINT;
+        }
+    } else if (gpio == BUTTON2){
+        if (MAINcurrentState == CURRENT_TX){
+            MAINcurrentState = RX;
+        } else if (MAINcurrentState == CURRENT_RX){
+            MAINcurrentState = TX;
+        }
+     }
 }
+
 
 void RX_serial_task(void * pvParameters) {
     while(1){
-        if (RXcurrentState == READ_USB){
+        if (RXcurrentState == RX_READ_USB){
             int ch = getchar_timeout_us(0);      
             if (ch >= 0) {
                 RX_recive_message((char)ch);          
@@ -101,10 +145,10 @@ void RX_outputTask(void * pvParameters) {
     //Buzz message, display it on lcd and then clear RX_msg
     //Task has a lower priority than the other ones, running only when the others are idle 
     while(1){
-        if (RXcurrentState == DISPLAY){
+        if (RXcurrentState == RX_DISPLAY){
             buzz_message();
             translate_msg();
-            RXcurrentState = IDLE;
+            RXcurrentState = RX_IDLE;
             memcpy(RX_msg, RX_empty_msg, strlen(RX_msg));
         }
         vTaskDelay(pdMS_TO_TICKS(100));
@@ -115,7 +159,7 @@ void RX_outputTask(void * pvParameters) {
 void RX_recive_message(char msg){
     // Append input into RX_msg and set state of message to ready if its newline
     if (msg == '\n'){
-        RXmessage = READY;
+        RXmessage = RX_READY;
     } else if(msg >= 0){
         sprintf(RX_msg+strlen(RX_msg), "%c", msg);
     }
@@ -128,10 +172,8 @@ void buzz_message() {
     for (c = 0; c < strlen(RX_msg); c++){
         if (RX_msg[c] == '.'){
             beep('S');
-            printf("short\n");
         } else if (RX_msg[c] == '-'){
             beep('L');
-            printf("long\n");
         } else if (RX_msg[c] == ' '){
             sleep_ms(500);
         }
@@ -176,7 +218,6 @@ void translate_msg(){
         }
     }
     clear_display();
-    printf("writing");
     write_text_xy(0, 0, sentance_to_be_built);
     //By Veeti
 }
@@ -245,25 +286,193 @@ char translate_char(char word[]){
     }
     //By Veeti
 }
+//RX END
 
+
+// TX START
+
+void startTX(){
+    // Enable making and sending messages by starting the TX state machine
+    TXcurrentState = TX_LISTEN;
+    //by veeti
+}
+
+void stopTX(){
+    // Disable making and sending messages by stopping the TX state machine
+    // Also clear all TX related variables
+        memcpy(pending_msg, empty_msg, strlen(pending_msg));
+        TXcurrentState = TX_SUSPENDED;
+    //by veeti
+}
+void valomerkki(int lenght) {
+    toggle_led();
+    sleep_ms(500);
+    toggle_led();
+    //vesa
+}
+
+void send_morse_code(const char morse[])
+{
+    fputs(morse, stdout);
+    fputs("  \n", stdout);
+    fflush(stdout);
+    //rami
+}
+
+void TXstateChanger(void * pvParameters) {
+    // Handles changing states
+    while(1){
+        if (TXcurrentState == TX_PRINT){
+            valomerkki(300);
+            printf(pending_msg);
+            send_morse_code(pending_msg);
+            memcpy(pending_msg, empty_msg, strlen(pending_msg));
+            TXcurrentState = TX_LISTEN;
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+}
+
+char asento_morseksi(float ax){
+    if (ax > 0.75){
+        return '.';  
+    }
+
+    if (ax < -0.75){
+        return '-';
+    }
+    if (ax > -0.5 && ax < 0.5){
+        return 'r'; //'reset' eli on laite käynyt yläasennossa
+    }
+    return '\0'; //bufferi asentojen välissä
+    //vesa
+}
+void sensor_task(void *arg){
+    float ax, ay, az;
+    float gx, gy, gz;
+    float temp;
+
+    char symbol;
+    char symbol2;
+    int asentoReset = 1; //onko laite käynyt yläasennossa viime merkin jälkeen
+    int spaceReady = 0; //onko yläasennossa oleva laite printannut välilyöntiä (1 -> voi printata spacen, 0 -> ei)
+    int resetKesto = 0; //kauanko ollut yläasennossa, jotta tietää milloin pitää sprintf " "
+    int cooldown = 0;
+    //alustetaan sensorit
+    init_ICM42670();
+    ICM42670_start_with_default_values();
+    //task
+    while(1){
+                ICM42670_read_sensor_data(
+                    &ax, &ay, &az,
+                    &gx, &gy, &gz,
+                    &temp
+                );
+            
+            if (MAINcurrentState == CURRENT_TX){
+                // check if ax remains unchanged (doesnt vibrate between two values for example) for 20 times and only after use symbol
+                symbol = asento_morseksi(ax);
+                symbol2 = asento_morseksi(ax);
+                if (symbol == symbol2){
+                    cooldown++;
+                } else {
+                    cooldown = 0;
+                }
+                //printf("symbol: %c, resetKesto: %d, spaceReady: %d",symbol,resetKesto,spaceReady);
+                if (cooldown >= 20){
+                    printf("%c\n",symbol);
+                    if(symbol == 'r'){ //laite on yläasennossa
+                        asentoReset = 1;
+                        resetKesto++;
+                        if(resetKesto >= 6 && spaceReady){ //0,5 s kohdalla
+                            sprintf(
+                                pending_msg + strlen(pending_msg),
+                                " "
+                            );
+                            spaceReady = 0;
+
+                        }
+                    } 
+                    
+                    else if(symbol != '\0')
+                    {   
+                        resetKesto = 0;
+                        if(asentoReset) //jos laite on käynyt yläasennossa edellisen merkin jälkeen
+                        {  
+                            sprintf(
+                                pending_msg + strlen(pending_msg),
+                                "%c",
+                                symbol
+                            );
+                            resetKesto = 0;
+                            spaceReady = 1;
+                            asentoReset = 0; //pitää käydä yläasennossa uudestaan ennen seuraavaa merkkiä
+
+                        }
+                    }
+                    //muuten symbol == '\0' ei aiheuta toimenpiteitä
+                    cooldown = 0;
+                }
+            }
+        vTaskDelay(pdMS_TO_TICKS(10));
+        }
+
+    //vesa
+}
+//  TX END
 int main() {
-    stdio_init_all();
-    init_hat_sdk();
 
-    sleep_ms(300); //Wait some time so initialization of USB and hat is done.
+    stdio_init_all();
+
+    // Uncomment this lines if you want to wait till the serial monitor is connected
+    /*while (!stdio_usb_connected()){
+        sleep_ms(10);
+    }*/ 
     
+    init_hat_sdk();
+    sleep_ms(300); //Wait some time so initialization of USB and hat is done.
+
+
+    // Alusta painike ja LED ja rekisteröi vastaava keskeytys.
+    // Keskeytyskäsittelijä on määritelty yläpuolella nimellä btn_fxn
+    init_sw1();
+    init_sw2();
+    init_led();
     init_buzzer();
     init_display();
 
     gpio_set_irq_enabled_with_callback(BUTTON1, GPIO_IRQ_EDGE_FALL, true, btn_fxn);
+    gpio_set_irq_enabled_with_callback(BUTTON2, GPIO_IRQ_EDGE_FALL, true, btn_fxn);
+    TaskHandle_t sensorTaskHandle, TXstateChangerHandle, RXstateChangerHandle, RXserialTaskHandle, RXoutputTaskHandle, MAINstateChangerHandle = NULL;
 
-    TaskHandle_t stateChangerHandle, serialTaskHandle, outputTaskHandle = NULL;
-    BaseType_t result = xTaskCreate(RX_stateChanger,   // (en) Task function
+    BaseType_t result = xTaskCreate(sensor_task, // Task function
+        "sensor", // Name of the task
+        1024, // Size of the stack for this task (in words).
+        NULL, // Arguments of the task 
+        2, // Priority of this task
+        &sensorTaskHandle //A handle to control the execution of this task
+    );
+    if(result != pdPASS) {
+        printf("Sensor Task created failed\n");
+        return 0;
+    }
+    result = xTaskCreate(TXstateChanger,   // (en) Task function
         "stateChanger",                   // (en) Name of the task 
         1024,                    // (en) Size of the stack for this task (in words). Generally 1024 or 2048
         NULL,                    // (en) Arguments of the task 
         2,                       // (en) Priority of this task
-        &stateChangerHandle);     // (en) A handle to control the execution of this task
+        &TXstateChangerHandle);     // (en) A handle to control the execution of this task
+    if(result != pdPASS) {
+        printf("state changer Task created failed\n");
+        return 0;
+    }    
+
+    result = xTaskCreate(RX_stateChanger,   // (en) Task function
+        "stateChanger",                   // (en) Name of the task 
+        1024,                    // (en) Size of the stack for this task (in words). Generally 1024 or 2048
+        NULL,                    // (en) Arguments of the task 
+        2,                       // (en) Priority of this task
+        &RXstateChangerHandle);     // (en) A handle to control the execution of this task
     if(result != pdPASS) {
         printf("state changer Task created failed\n");
         return 0;
@@ -273,7 +482,7 @@ int main() {
         1024,                    // (en) Size of the stack for this task (in words). Generally 1024 or 2048
         NULL,                    // (en) Arguments of the task 
         2,                       // (en) Priority of this task
-        &serialTaskHandle);     // (en) A handle to control the execution of this task
+        &RXserialTaskHandle);     // (en) A handle to control the execution of this task
     if(result != pdPASS) {
         printf("Serial Task created failed\n");
         return 0;
@@ -283,14 +492,25 @@ int main() {
         2048,                    // (en) Size of the stack for this task (in words). Generally 1024 or 2048
         NULL,                    // (en) Arguments of the task 
         2,                       // (en) Priority of this task
-        &outputTaskHandle);     // (en) A handle to control the execution of this task
+        &RXoutputTaskHandle);     // (en) A handle to control the execution of this task
+    if(result != pdPASS) {
+        printf("Output Task created failed\n");
+        return 0;
+    }
+    result = xTaskCreate(MAINstateChanger,   // (en) Task function
+        "main stateChanger",                   // (en) Name of the task 
+        1024,                    // (en) Size of the stack for this task (in words). Generally 1024 or 2048
+        NULL,                    // (en) Arguments of the task 
+        2,                       // (en) Priority of this task
+        &MAINstateChangerHandle);     // (en) A handle to control the execution of this task
     if(result != pdPASS) {
         printf("Output Task created failed\n");
         return 0;
     }
     // Start the scheduler (never returns)
     vTaskStartScheduler();
-    
     // Never reach this line.
     return 0;
+
+    //vesa
 }
