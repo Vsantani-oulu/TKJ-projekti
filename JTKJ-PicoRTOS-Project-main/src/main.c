@@ -380,7 +380,6 @@ void sensor_task(void *arg){
                 }
                 //printf("symbol: %c, resetKesto: %d, spaceReady: %d",symbol,resetKesto,spaceReady);
                 if (cooldown >= 20){
-                    printf("%c\n",symbol);
                     if(symbol == 'r'){ //laite on yläasennossa
                         asentoReset = 1;
                         resetKesto++;
@@ -404,6 +403,7 @@ void sensor_task(void *arg){
                                 "%c",
                                 symbol
                             );
+                            printf(pending_msg);
                             resetKesto = 0;
                             spaceReady = 1;
                             asentoReset = 0; //pitää käydä yläasennossa uudestaan ennen seuraavaa merkkiä
