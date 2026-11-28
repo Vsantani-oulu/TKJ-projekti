@@ -37,7 +37,6 @@ void valomerkki(int lenght) {
 
 void send_morse_code(const char morse[])
 {
-    printf(morse);
     fputs(morse, stdout);
     fputs("  \n", stdout);
     fflush(stdout);
@@ -99,6 +98,7 @@ void sensor_task(void *arg){
             &temp
         );
         
+        // check if ax remains unchanged (doesnt vibrate between two values for example) for 20 times and only after use symbol
         symbol = asento_morseksi(ax);
         symbol2 = asento_morseksi(ax);
         if (symbol == symbol2){
@@ -108,37 +108,37 @@ void sensor_task(void *arg){
         }
         //printf("symbol: %c, resetKesto: %d, spaceReady: %d",symbol,resetKesto,spaceReady);
         if (cooldown >= 20){
-        if(symbol == 'r'){ //laite on yläasennossa
-            asentoReset = 1;
-            resetKesto++;
-            if(resetKesto >= 3 && spaceReady){ //0,5 s kohdalla
-                sprintf(
-                    pending_msg + strlen(pending_msg),
-                    " "
-                );
-                spaceReady = 0;
+            if(symbol == 'r'){ //laite on yläasennossa
+                asentoReset = 1;
+                resetKesto++;
+                if(resetKesto >= 6 && spaceReady){ //0,5 s kohdalla
+                    sprintf(
+                        pending_msg + strlen(pending_msg),
+                        " "
+                    );
+                    spaceReady = 0;
 
-            }
-        } 
-        
-        else if(symbol != '\0')
-        {   
-            resetKesto = 0;
-            if(asentoReset) //jos laite on käynyt yläasennossa edellisen merkin jälkeen
-            {  
-                sprintf(
-                    pending_msg + strlen(pending_msg),
-                    "%c",
-                    symbol
-                );
+                }
+            } 
+            
+            else if(symbol != '\0')
+            {   
                 resetKesto = 0;
-                spaceReady = 1;
-                asentoReset = 0; //pitää käydä yläasennossa uudestaan ennen seuraavaa merkkiä
+                if(asentoReset) //jos laite on käynyt yläasennossa edellisen merkin jälkeen
+                {  
+                    sprintf(
+                        pending_msg + strlen(pending_msg),
+                        "%c",
+                        symbol
+                    );
+                    resetKesto = 0;
+                    spaceReady = 1;
+                    asentoReset = 0; //pitää käydä yläasennossa uudestaan ennen seuraavaa merkkiä
 
+                }
             }
-        }
-        //muuten symbol == '\0' ei aiheuta toimenpiteitä
-        cooldown = 0;
+            //muuten symbol == '\0' ei aiheuta toimenpiteitä
+            cooldown = 0;
         }
         vTaskDelay(pdMS_TO_TICKS(10));
         }
