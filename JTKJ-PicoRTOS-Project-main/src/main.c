@@ -31,7 +31,8 @@ int updated = 0;
 char tx_msg[100] = ""; //napin painalluksella sens taski siirtää viestin tähän
 char RX_msg[100] = "";
 static char RX_empty_msg[100] = "";
-
+int SENSOR_STATUS = 0;
+int SENS_STAT = 0;
 void MAINstateChanger(void * pvParameters);
 // RX Prototypes
 void startRX();
@@ -116,6 +117,7 @@ static void btn_fxn(uint gpio, uint32_t eventMask) {
     if (gpio == BUTTON1){
         if (MAINcurrentState == CURRENT_TX) {
             TXcurrentState = TX_PRINT;
+            printf("init:%d, start:%d\n",SENSOR_STATUS, SENS_STAT);
         }
     } else if (gpio == BUTTON2){
         if (MAINcurrentState == CURRENT_TX){
@@ -324,7 +326,6 @@ void TXstateChanger(void * pvParameters) {
     while(1){
         if (TXcurrentState == TX_PRINT){
             valomerkki(300);
-            printf(pending_msg);
             send_morse_code(pending_msg);
             memcpy(pending_msg, empty_msg, strlen(pending_msg));
             TXcurrentState = TX_LISTEN;
@@ -359,12 +360,12 @@ void sensor_task(void *arg){
     int resetKesto = 0; //kauanko ollut yläasennossa, jotta tietää milloin pitää sprintf " "
     int cooldown = 0;
     //alustetaan sensorit
-    init_ICM42670();
-    ICM42670_start_with_default_values();
+    sleep_ms(100);
+    SENS_STAT = ICM42670_start_with_default_values();
     //task
     while(1){
-            
             if (MAINcurrentState == CURRENT_TX){
+
                 // check if ax remains unchanged (doesnt vibrate between two values for example) for 20 times and only after use symbol
                 ICM42670_read_sensor_data(
                     &ax, &ay, &az,
@@ -403,7 +404,6 @@ void sensor_task(void *arg){
                                 "%c",
                                 symbol
                             );
-                            printf(pending_msg);
                             resetKesto = 0;
                             spaceReady = 1;
                             asentoReset = 0; //pitää käydä yläasennossa uudestaan ennen seuraavaa merkkiä
@@ -428,13 +428,12 @@ void sensor_task(void *arg){
 int main() {
 
     stdio_init_all();
-
-    // Uncomment this lines if you want to wait till the serial monitor is connected
-    /*while (!stdio_usb_connected()){
-        sleep_ms(10);
-    }*/ 
-    
     init_hat_sdk();
+    while (!stdio_usb_connected()){
+        sleep_ms(10);
+    }
+    // the imu is innited early so that it has time to start
+    init_ICM42670();
     sleep_ms(300); //Wait some time so initialization of USB and hat is done.
 
 
@@ -450,15 +449,14 @@ int main() {
     gpio_set_irq_enabled_with_callback(BUTTON2, GPIO_IRQ_EDGE_FALL, true, btn_fxn);
     TaskHandle_t sensorTaskHandle, TXstateChangerHandle, RXstateChangerHandle, RXserialTaskHandle, RXoutputTaskHandle, MAINstateChangerHandle = NULL;
 
-    BaseType_t result = xTaskCreate(sensor_task, // Task function
-        "sensor", // Name of the task
-        1024, // Size of the stack for this task (in words).
-        NULL, // Arguments of the task 
-        2, // Priority of this task
-        &sensorTaskHandle //A handle to control the execution of this task
-    );
+    BaseType_t result = xTaskCreate(MAINstateChanger,   // (en) Task function
+        "main stateChanger",                   // (en) Name of the task 
+        1024,                    // (en) Size of the stack for this task (in words). Generally 1024 or 2048
+        NULL,                    // (en) Arguments of the task 
+        2,                       // (en) Priority of this task
+        &MAINstateChangerHandle);     // (en) A handle to control the execution of this task
     if(result != pdPASS) {
-        printf("Sensor Task created failed\n");
+        printf("Output Task created failed\n");
         return 0;
     }
     result = xTaskCreate(TXstateChanger,   // (en) Task function
@@ -502,14 +500,15 @@ int main() {
         printf("Output Task created failed\n");
         return 0;
     }
-    result = xTaskCreate(MAINstateChanger,   // (en) Task function
-        "main stateChanger",                   // (en) Name of the task 
-        1024,                    // (en) Size of the stack for this task (in words). Generally 1024 or 2048
-        NULL,                    // (en) Arguments of the task 
-        2,                       // (en) Priority of this task
-        &MAINstateChangerHandle);     // (en) A handle to control the execution of this task
+    result = xTaskCreate(sensor_task, // Task function
+        "sensor", // Name of the task
+        1024, // Size of the stack for this task (in words).
+        NULL, // Arguments of the task 
+        2, // Priority of this task
+        &sensorTaskHandle //A handle to control the execution of this task
+    );
     if(result != pdPASS) {
-        printf("Output Task created failed\n");
+        printf("Sensor Task created failed\n");
         return 0;
     }
     // Start the scheduler (never returns)
